@@ -12,6 +12,7 @@ import uuid
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, logprobs_part
 from serve.frontend import Event
 from serve.service import Service
+from serve.util.energy import energy_usage
 
 
 def checked_return_progress(req: dict) -> bool:
@@ -153,7 +154,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                      # prompt tokens served from the conversation cache
                      "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, len(ids))},
                      # the completion tokens spent thinking, as /v1/responses reports them
-                     "completion_tokens_details": {"reasoning_tokens": x.get("reasoning_tokens", 0)}}
+                     "completion_tokens_details": {"reasoning_tokens": x.get("reasoning_tokens", 0)},
+                     **energy_usage(x)}
             last = chunk({}, finish)
             last["usage"] = None if include_usage else usage
             if x.get("timings"):

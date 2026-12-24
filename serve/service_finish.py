@@ -1,26 +1,22 @@
 """A request's bookkeeping on the status page: its start, the engine passes it counts and the settling at its end."""
 from __future__ import annotations
 
+import functools
 import threading
 import time
 
 from serve.service_core import done_line, prompt_tokens_seen, request_timings
-from serve.util.energy import EnergyMeter, cards_reader
+from serve.util.energy import EnergyMeter, card_histories
 
 
 class ServiceFinish:
     """Service's request accounting: what a request writes to the status, the totals, the history and the log."""
 
-    def _charge_energy(self, st, stamps) -> None:
-        """Meter this request's GPU energy from here until _finish_request; `stamps` tells when it is admitted."""
-        with self.status_lock:
-            if self._energy is None:
-                self._energy = EnergyMeter(cards_reader(getattr(self, "gpu_indices", None) or [0]))
-            self._charges[id(st)] = self._energy.start(stamps)
-
-    def _stop_energy(self, st) -> float | None:
-        charge = self._charges.pop(id(st), None)
-        return self._energy.stop(charge) if charge is not None else None
+    @functools.cached_property
+    def energy(self) -> EnergyMeter:
+        """The meter of the cards this service's requests run on, made at its first request."""
+        cards = [*(getattr(self, "gpu_indices", None) or []), self.vision_card]
+        return EnergyMeter(card_histories(i for i in cards if i is not None))
 
     def _start_request(self, st, rate, par, wait_key, path, ids, max_new) -> None:
         """The request leaves the queue and the engine starts reading its prompt."""
@@ -59,13 +55,12 @@ class ServiceFinish:
         return counted_last, timed_last
 
     def _settle_request(self, st, par, path, *, ids, n, finish, cancel, engine_last0, before, reused0, prompt_ms0,
-                        arrived, admitted, kv_refused, cut_thinking, raw_ids):
+                        arrived, admitted, kv_refused, energy_j, cut_thinking, raw_ids):
         """Settle status and history under the fifo, before the next request sets its own; the request's timings (None
         when no DONE line arrived). `cut_thinking`: the cap ended the reply inside the thinking; `raw_ids`: the
         generated ids to print (--debug), else None."""
         timings = None
         with self.status_lock:
-            st["energy_j"] = self._stop_energy(st)
             if st.get("busy"):
                 # same object as before: no DONE arrived
                 last = dict(getattr(self.engine, "last", {}) or {}) \
@@ -75,7 +70,7 @@ class ServiceFinish:
                 timings = self._finish_request(
                     st, path, ids=ids, n=n, finish=finish, cancel=cancel, last=last, before=before,
                     reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
-                    admitted=admitted, kv_refused=kv_refused,
+                    admitted=admitted, kv_refused=kv_refused, energy_j=energy_j,
                 )
                 if cut_thinking:
                     print("[server] warning: max tokens reached while thinking, no answer "
@@ -97,7 +92,8 @@ class ServiceFinish:
         return timings
 
     def _finish_request(self, st, path, *, ids, n, finish, cancel, last, before, reused0, prompt_ms0,
-                        arrived: float, admitted: float | None = None, kv_refused: str | None = None):
+                        arrived: float, admitted: float | None = None, kv_refused: str | None = None,
+                        energy_j: float | None = None):
         """Settle a finished request before the next one sets its status. Call with status_lock held. `admitted`: when
         the engine began reading its prompt (None: it never did); `kv_refused`: "admit" or "grow" when the KV pool had
         no room for it. An "admit" refusal never read its prompt, so it has no queue time."""
@@ -140,7 +136,7 @@ class ServiceFinish:
             "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st),
             "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
             "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
-            "prompt_ms": last.get("prompt_ms"), "energy_j": st.get("energy_j"),
+            "prompt_ms": last.get("prompt_ms"), "energy_j": energy_j,
             "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
             if n and last.get("generated") and last.get("decode_ms") else None,
             "hit_rate": hit_rate, "pcie_share": pcie_share, "ssd_share": ssd_share,
@@ -152,8 +148,6 @@ class ServiceFinish:
         fresh = getattr(self.engine, "last", None)
         if fresh is not None and fresh is not before:      # a DONE line arrived for this request
             timings = request_timings(seen, n, last, windows=windows, window_tokens=window_tokens)
-            if timings and st.get("energy_j") is not None:
-                timings["energy_j"] = st["energy_j"]
             self.last_timings = dict(timings, at=int(time.time())) if timings else None
         self.last_request_at = time.time()
         now = time.time()

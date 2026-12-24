@@ -8,6 +8,7 @@ from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, logprobs_part
 from serve.frontend import Event
 from serve.prompt import tokens_known
 from serve.service import Service
+from serve.util.energy import energy_usage
 
 
 _EVENT_BLOCK_KIND = {
@@ -132,7 +133,7 @@ def anthropic_events(svc: Service, req: dict, ids, thinking, tools, max_new, can
             reused = min(x.get("reused") or 0, len(ids))
             last = {"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": x.get("stop_sequence")},
                     "usage": {"input_tokens": len(ids) - reused, "cache_read_input_tokens": reused,
-                              "output_tokens": x["completion_tokens"]}}
+                              "output_tokens": x["completion_tokens"], **energy_usage(x)}}
             if x.get("timings"):
                 last["timings"] = x["timings"]         # llama.cpp's field: the speed its clients show
             if want_lp:                             # entries no delta took (a call's closing markup)

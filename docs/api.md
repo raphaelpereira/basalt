@@ -25,6 +25,10 @@ check that both pages still render.
 - To serialize requests for one conversation on a batched engine, send `x-session-conversations: 1` alongside
   a stable session identifier such as `x-opencode-session-id`. This also applies to raw completions and Kobold
   generation. Give independent workers distinct identifiers to let them run concurrently.
+- `usage.energy_j` is the GPU energy of the reply in joules, on every generation route: what the model's cards drew while
+  the engine worked on it, their idle draw included, split evenly with the requests that ran beside it. Another process on
+  the same cards is counted too; the rest of the machine is not. The field is missing when the driver keeps no power
+  history. The same figure is in the request's row of `GET /metrics`.
 - Streaming is described per route: `stream: true` answers `text/event-stream`, each API in its own event shape.
 - Authentication follows the server's `--api-key`: `Authorization: Bearer KEY` or `x-api-key`. The document and
   the two pages need no key; they carry none of the server's state.

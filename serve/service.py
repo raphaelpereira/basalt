@@ -129,6 +129,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         reused0 = None                                  # reused prefix of the request's first engine run
         prompt_ms0 = None                               # the first engine run's prompt read time
         timings, before = None, None                    # this request's timings; the engine's `last` before it
+        charge, energy_j = None, None                   # its running GPU energy, and the settled joules
         raw_ids = []                                    # every generated id (--debug)
         emb = getattr(self.embeddings, "path", None)
         # identity token: only a DONE line replaces engine.last, so a request without one records no stale figures
@@ -190,7 +191,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         self.last_request_at = started
                     if not takes_stamps:
                         stamps["admitted"] = started
-                    self._charge_energy(st, stamps)
+                    charge = self.energy.start(stamps)
                     before = getattr(self.engine, "last", None)
                     last_print = time.time()
                     if live is not None:
@@ -578,10 +579,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 finally:
                     if live is not None:            # generation is over: answer now hears "finished" from here on
                         live.state = "finished"
+                    energy_j = self.energy.stop(charge)
                     timings = self._settle_request(
                         st, par, path, ids=ids, n=n, finish=finish, cancel=cancel, engine_last0=engine_last0,
                         before=before, reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
-                        admitted=stamps.get("admitted"), kv_refused=kv_refused,
+                        admitted=stamps.get("admitted"), kv_refused=kv_refused, energy_j=energy_j,
                         cut_thinking=finish == "length" and parser.state == "reasoning",
                         raw_ids=raw_ids if DEBUG else None)
         finally:
@@ -608,7 +610,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             yield "event", Event("content", stops.flush())     # the held tail was not a stop string
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
-                "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
+                "timings": timings, "energy_j": energy_j, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
         if markup_retried is not None:

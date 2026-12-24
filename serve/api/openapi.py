@@ -37,7 +37,7 @@ def _schemas() -> dict:
             "code": {"type": "string"}}}}},
         "Usage": {"type": "object", "properties": {
             "prompt_tokens": {"type": "integer"}, "completion_tokens": {"type": "integer"},
-            "total_tokens": {"type": "integer"},
+            "total_tokens": {"type": "integer"}, "energy_j": {"type": "number"},
             "prompt_tokens_details": {"type": "object", "properties": {"cached_tokens": {"type": "integer"}}},
             "completion_tokens_details": {"type": "object",
                                           "properties": {"reasoning_tokens": {"type": "integer"}}}}},
@@ -225,7 +225,8 @@ def _schemas() -> dict:
             "stop_reason": {"type": ["string", "null"]},
             "stop_sequence": {"type": ["string", "null"]},
             "usage": {"type": "object", "properties": {"input_tokens": {"type": "integer"},
-                                                       "output_tokens": {"type": "integer"}}}}},
+                                                       "output_tokens": {"type": "integer"},
+                                                       "energy_j": {"type": "number"}}}}},
         "Model": {"type": "object", "properties": {
             "id": {"type": "string"}, "object": {"const": "model"}, "created": {"type": "integer"},
             "owned_by": {"type": "string"}, "context_length": {"type": "integer"},
