@@ -371,6 +371,8 @@ class ServiceCore:
         self.cost_cache_write_per_million = None          # cache write rate (None: use input rate)
         self.cost_cache_hit_per_million = None             # cache hit rate (None: use input rate)
         self.last_timings = None                         # last request's timings
+        self._energy = None                              # the cards' EnergyMeter, made at the first request
+        self._charges: dict[int, object] = {}            # id(status) -> its running charge, never in the status itself
         self.last_request_at = None                      # last request start or finish
         self.started_at = time.time()
         self.totals_since = self.started_at

@@ -190,6 +190,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         self.last_request_at = started
                     if not takes_stamps:
                         stamps["admitted"] = started
+                    self._charge_energy(st, stamps)
                     before = getattr(self.engine, "last", None)
                     last_print = time.time()
                     if live is not None:

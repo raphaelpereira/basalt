@@ -893,6 +893,9 @@ class Assembler:
             "input_tokens": prompt, "input_tokens_details": {"cached_tokens": min(done.get("reused") or 0, prompt)},
             "output_tokens": n, "output_tokens_details": {"reasoning_tokens": done.get("reasoning_tokens", 0)},
             "total_tokens": prompt + n}
+        energy = (done.get("timings") or {}).get("energy_j")
+        if energy is not None:                               # what the cards drew for this reply (serve/util/energy.py)
+            self.response["usage"]["energy_j"] = energy
         if length or unfinished:
             self.response["status"] = "incomplete"
             if length:

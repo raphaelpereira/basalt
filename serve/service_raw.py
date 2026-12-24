@@ -109,6 +109,7 @@ class ServiceRaw:
                         rate.clear()
                     if not takes_stamps:
                         stamps["admitted"] = st["started"]
+                    self._charge_energy(st, stamps)
                     more = {"stamps": stamps} if takes_stamps else {}
                     if pin_session and "pin_session" in params:
                         more["pin_session"] = True
@@ -223,6 +224,7 @@ class ServiceRaw:
                     if live is not None:            # generation is over: answer now hears "finished" from here on
                         live.state = "finished"
                     with self.status_lock:
+                        st["energy_j"] = self._stop_energy(st)
                         if st.get("busy"):
                             last = dict(getattr(self.engine, "last", {}) or {}) \
                                 if getattr(self.engine, "last", None) is not engine_last0 else {}
