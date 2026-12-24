@@ -37,6 +37,7 @@ class ServiceRaw:
         stop_list = stop_strings(sampling)
         stops = StopMatcher(stop_list) if stop_list else None
         timings, before, reused0, prompt_ms0 = None, None, None, None
+        charge, energy_j = None, None               # the running GPU energy, and the settled joules
         engine_last0 = getattr(self.engine, "last", None)
         counted_last = engine_last0
         path = getattr(self.request_ctx, "path", None) or "/v1/completions"
@@ -109,7 +110,7 @@ class ServiceRaw:
                         rate.clear()
                     if not takes_stamps:
                         stamps["admitted"] = st["started"]
-                    self._charge_energy(st, stamps)
+                    charge = self.energy.start(stamps)
                     more = {"stamps": stamps} if takes_stamps else {}
                     if pin_session and "pin_session" in params:
                         more["pin_session"] = True
@@ -223,15 +224,15 @@ class ServiceRaw:
                 finally:
                     if live is not None:            # generation is over: answer now hears "finished" from here on
                         live.state = "finished"
+                    energy_j = self.energy.stop(charge)
                     with self.status_lock:
-                        st["energy_j"] = self._stop_energy(st)
                         if st.get("busy"):
                             last = dict(getattr(self.engine, "last", {}) or {}) \
                                 if getattr(self.engine, "last", None) is not engine_last0 else {}
                             timings = self._finish_request(
                                 st, path, ids=ids, n=n, finish=finish, cancel=cancel, last=last, before=before,
                                 reused0=reused0, prompt_ms0=prompt_ms0, arrived=arrived,
-                                admitted=stamps.get("admitted"), kv_refused=kv_refused,
+                                admitted=stamps.get("admitted"), kv_refused=kv_refused, energy_j=energy_j,
                             )
                         st["busy"] = False
                         st.pop("tail", None)
@@ -248,7 +249,7 @@ class ServiceRaw:
         if stops is not None and stops.hit is None and stops.held:
             yield "piece", stops.flush()                # the held tail was not a stop string
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
-                "timings": timings, "prompt_tokens": len(ids)}
+                "timings": timings, "energy_j": energy_j, "prompt_tokens": len(ids)}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
         yield "done", done

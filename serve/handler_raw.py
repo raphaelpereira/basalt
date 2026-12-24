@@ -13,6 +13,7 @@ from serve.frontend import anthropic_to_messages, forced_call, media_of, openai_
 from serve.api.openai import checked_n, finish_reason
 from serve.api.structured import anthropic_format, check_format
 from serve.prompt import CTX_SLACK, PromptText
+from serve.util.energy import energy_usage
 from serve.util.text import stop_strings
 from serve.handler_body import _checked_max_tokens
 
@@ -175,7 +176,7 @@ class RawRoutes:
                    "choices": [{"index": 0, "text": body_text, "finish_reason": finish_reason(d["finish"]),
                                 "stop_reason": stop_hit}],
                    "usage": {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],
-                             "total_tokens": d["prompt_tokens"] + d["completion_tokens"]}}
+                             "total_tokens": d["prompt_tokens"] + d["completion_tokens"], **energy_usage(d)}}
             return self._json(200, out)
         self._sse()
         head = prompt if echo else ""                  # with echo the prompt leads the stream and the suffix closes it
@@ -190,7 +191,7 @@ class RawRoutes:
                     last = chunk(head + tail, finish=finish_reason(d["finish"]))
                     last["choices"][0]["stop_reason"] = d.get("stop_sequence")
                     last["usage"] = {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],
-                                     "total_tokens": d["prompt_tokens"] + d["completion_tokens"]}
+                                     "total_tokens": d["prompt_tokens"] + d["completion_tokens"], **energy_usage(d)}
                     self.wfile.write(b"data: " + json.dumps(last).encode() + b"\n\n")
                     self.wfile.write(b"data: [DONE]\n\n")
                 else:

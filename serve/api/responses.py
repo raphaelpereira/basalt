@@ -36,6 +36,7 @@ import uuid
 
 from serve.api.logprobs import MAX_TOP as MAX_TOP_LOGPROBS, REQUEST_KEY as LOGPROBS_KEY
 from serve.frontend import IMAGE_PARTS, VIDEO_PARTS, Event, _late_system_to_user, _parts_of, effort_kwargs, stable_tool_order
+from serve.util.energy import energy_usage
 
 ENCRYPTED_PREFIX = "basalt.r1:"                   # our own reasoning replay strings; others' are ignored
 COMPACTION_ITEMS = ("compaction", "context_compaction")
@@ -892,10 +893,7 @@ class Assembler:
         self.response["usage"] = {
             "input_tokens": prompt, "input_tokens_details": {"cached_tokens": min(done.get("reused") or 0, prompt)},
             "output_tokens": n, "output_tokens_details": {"reasoning_tokens": done.get("reasoning_tokens", 0)},
-            "total_tokens": prompt + n}
-        energy = (done.get("timings") or {}).get("energy_j")
-        if energy is not None:                               # what the cards drew for this reply (serve/util/energy.py)
-            self.response["usage"]["energy_j"] = energy
+            "total_tokens": prompt + n, **energy_usage(done)}
         if length or unfinished:
             self.response["status"] = "incomplete"
             if length:

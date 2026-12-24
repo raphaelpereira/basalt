@@ -1,15 +1,12 @@
-"""The GPU energy of each request, from the cards' own power reading.
+"""The GPU energy of each request, from the power history each card's driver keeps.
 
-While any request runs, a thread reads the instantaneous draw of the engine's cards every SAMPLE_S and gives that
-slice's joules to the requests the engine works on, split evenly. A request that waits for a slot is charged nothing,
-and a slice in which none is admitted belongs to no request. Idle, the thread sleeps and reads nothing.
+NVML buffers a card's draw as timestamped samples, much closer together than the single power reading is refreshed, so
+a short request is charged what the cards drew while it ran and not a reading from before it. At every start, every
+stop and every TICK_S between them, the joules since the last look are split evenly across the requests the engine
+works on. A request that waits for a slot is charged nothing, and time in which none is at work belongs to no request.
 
-NVML's cumulative counter (nvmlDeviceGetTotalEnergyConsumption) would be the obvious source and is not used: read more
-often than about every 200 ms it falls behind the power it should add up (RTX 5060 Ti, driver 620.85: a third of it at
-one read per 4 ms, 65-80% at 50-100 ms), and many requests are shorter than that.
-
-The figure is what the cards drew while the request ran, the draw they would have had idle included, and so is anything
-another process did on them meanwhile. The CPU, the board and the power supply's losses are not in it.
+The figure holds the idle part of the cards' draw while the request ran, and what any other process did on them
+meanwhile. The CPU, the board and the power supply's losses are not in it.
 """
 from __future__ import annotations
 
@@ -17,101 +14,130 @@ import ctypes
 import threading
 import time
 
-SAMPLE_S = 0.05             # one slice; a request's edges are exact, the power inside a slice is the last one read
-MAX_SLICE_S = 1.0           # a stalled reader's time is lost, not invented
+TICK_S = 0.1                # a request admitted between two looks is charged from the earlier one
+HOLD_S = 1.0                # how long one sample stands for the draw around it; time further from any is not charged
 
-_FI_POWER_INSTANT = 186     # NVML_FI_DEV_POWER_INSTANT, mW; nvmlDeviceGetPowerUsage is a 1 s average on newer cards
-
-
-class _FieldValue(ctypes.Structure):
-    _fields_ = [("field", ctypes.c_uint), ("scope", ctypes.c_uint), ("timestamp", ctypes.c_longlong),
-                ("latency_us", ctypes.c_longlong), ("value_type", ctypes.c_int), ("ret", ctypes.c_int),
-                ("value", ctypes.c_ulonglong)]
+_TOTAL_POWER_SAMPLES = 0    # nvmlSamplingType_t
+_UNSIGNED_INT = 1           # nvmlValueType_t
+_NOT_FOUND = 6              # nvmlReturn_t: no sample since the last one seen
 
 
-def card_watts(nv) -> float | None:
-    """The draw of one card now (`nv`: telemetry's _Nvml); None when it does not say."""
-    try:
-        v = (_FieldValue * 1)()
-        v[0].field = _FI_POWER_INSTANT
-        if nv.lib.nvmlDeviceGetFieldValues(nv.dev, 1, v) == 0 and v[0].ret == 0:
-            return (v[0].value & 0xffffffff) / 1000
-    except (AttributeError, OSError):
-        pass
-    mw = nv._uint("nvmlDeviceGetPowerUsage")
-    return mw / 1000 if mw is not None else None
+class _Value(ctypes.Union):
+    _fields_ = [("ui", ctypes.c_uint), ("ull", ctypes.c_ulonglong), ("d", ctypes.c_double)]
 
 
-def cards_reader(indices):
-    """A function giving the summed draw of these cards in watts, or None when one of them does not say."""
+class _Sample(ctypes.Structure):
+    _fields_ = [("timestamp", ctypes.c_ulonglong), ("value", _Value)]
+
+
+class PowerHistory:
+    """One card's buffered power samples (`nv`: telemetry's _Nvml)."""
+
+    def __init__(self, nv):
+        self.nv, self.size = nv, 0
+        self.seen_us, self.watts = 0, None      # the newest sample so far
+        if nv.ok():
+            rc, n = self._get(None, 0)
+            self.size = n if rc == 0 else 0
+
+    def _get(self, buf, size):
+        kind, n = ctypes.c_int(_UNSIGNED_INT), ctypes.c_uint(size)
+        try:
+            rc = self.nv.lib.nvmlDeviceGetSamples(self.nv.dev, _TOTAL_POWER_SAMPLES, ctypes.c_ulonglong(self.seen_us),
+                                                  ctypes.byref(kind), ctypes.byref(n), buf)
+        except (AttributeError, OSError):
+            return None, 0
+        return (rc, n.value) if kind.value == _UNSIGNED_INT else (None, 0)
+
+    def samples(self) -> list[tuple[float, float]] | None:
+        """The (time, watts) taken since the last call, oldest first; None when the driver does not say."""
+        buf = (_Sample * self.size)()
+        rc, n = self._get(buf, self.size)
+        if rc == _NOT_FOUND:
+            return []
+        return [(s.timestamp / 1e6, s.value.ui / 1000) for s in buf[:n]] if rc == 0 else None
+
+    def joules(self, since: float, until: float) -> float | None:
+        """What the card drew between two times, the second one now; None when the driver does not say."""
+        new = self.samples()
+        if new is None:
+            return None
+        total, before = 0.0, self.seen_us / 1e6
+        for at, watts in new:                                       # a sample stands for the time since the one before
+            total += watts * max(0.0, min(at, until) - max(before, at - HOLD_S, since))
+            self.watts, before = watts, at
+        self.seen_us = round(before * 1e6)
+        if self.watts is None:
+            return None
+        return total + self.watts * max(0.0, min(until, before + HOLD_S) - max(before, since))      # and the last, on
+
+
+def card_histories(indices) -> list[PowerHistory]:
+    """These cards' histories; empty when one of them keeps none, as a part of the draw is not the draw."""
     from serve.util.telemetry import _Nvml
-    cards = [_Nvml(int(i)) for i in dict.fromkeys(indices)]
+    cards = [PowerHistory(_Nvml(int(i))) for i in dict.fromkeys(indices)]
+    return cards if all(c.size for c in cards) else []
 
-    def read() -> float | None:
-        watts = [card_watts(c) if c.ok() else None for c in cards]
-        return None if not watts or None in watts else sum(watts)
-    return read
+
+def energy_usage(done: dict) -> dict:
+    """The part of a reply's `usage` that holds its energy; empty when it was not measured."""
+    return {} if done.get("energy_j") is None else {"energy_j": done["energy_j"]}
 
 
 class Charge:
     """One request's joules so far. `stamps` is the request's own: it holds `admitted` once the engine works on it."""
-    __slots__ = ("stamps", "joules", "measured_s")
+    __slots__ = ("stamps", "joules")
 
     def __init__(self, stamps: dict):
-        self.stamps, self.joules, self.measured_s = stamps, 0.0, 0.0
+        self.stamps, self.joules = stamps, None
 
 
 class EnergyMeter:
-    """Splits the cards' draw across the requests at work. `read()` gives watts or None; `clock` is monotonic."""
+    """Splits the cards' draw across the requests at work. Its thread lives only while there is one."""
 
-    def __init__(self, read, clock=time.monotonic, thread=True):
-        self.read, self.clock = read, clock
+    def __init__(self, cards, clock=time.time):
+        self.cards, self.clock = cards, clock
         self.cv = threading.Condition()
         self.running: list[Charge] = []
-        self.watts: float | None = None
-        self.at = clock()
-        if thread:
-            threading.Thread(target=self._loop, name="energy", daemon=True).start()
+        self.thread = None
+        self.at = 0.0
 
-    def _advance(self) -> None:
-        """Charge the time since the last call at the last power read. Call with cv held."""
-        now = self.clock()
-        slice_s, self.at = now - self.at, now
-        if self.watts is None or not 0 < slice_s <= MAX_SLICE_S:
-            return
+    def start(self, stamps: dict) -> Charge | None:
+        if not self.cards:
+            return None
+        charge = Charge(stamps)
+        with self.cv:
+            self.advance()
+            self.running.append(charge)
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._loop, name="energy", daemon=True)
+                self.thread.start()
+        return charge
+
+    def stop(self, charge: Charge | None) -> float | None:
+        """End a request; its joules, or None when none were measured."""
+        if charge is None:
+            return None
+        with self.cv:
+            self.advance()
+            self.running.remove(charge)
+        return None if charge.joules is None else round(charge.joules, 2)
+
+    def advance(self) -> None:
+        """Charge the time since the last call. Call with cv held."""
+        since, self.at = self.at, self.clock()
         at_work = [c for c in self.running if "admitted" in c.stamps]
+        if not at_work:
+            return
+        drawn = [card.joules(since, self.at) for card in self.cards]
+        if None in drawn:
+            return
         for c in at_work:
-            c.joules += self.watts * slice_s / len(at_work)
-            c.measured_s += slice_s
-
-    def start(self, stamps: dict) -> Charge:
-        c = Charge(stamps)
-        with self.cv:
-            self._advance()
-            if not self.running:
-                self.watts = None           # the last reading is from before the idle time
-            self.running.append(c)
-            self.cv.notify_all()
-        return c
-
-    def stop(self, c: Charge) -> float | None:
-        """End a request; its joules, or None when no power was read while it ran."""
-        with self.cv:
-            self._advance()
-            if c in self.running:
-                self.running.remove(c)
-        return round(c.joules, 2) if c.measured_s else None
-
-    def sample(self) -> None:
-        watts = self.read()                 # outside the lock: NVML takes a few ms
-        with self.cv:
-            self._advance()
-            self.watts = watts
+            c.joules = (c.joules or 0.0) + sum(drawn) / len(at_work)
 
     def _loop(self) -> None:
-        while True:
-            with self.cv:
-                while not self.running:
-                    self.cv.wait()
-            self.sample()
-            time.sleep(SAMPLE_S)
+        with self.cv:
+            while self.running:
+                self.advance()
+                self.cv.wait(TICK_S)
+            self.thread = None
